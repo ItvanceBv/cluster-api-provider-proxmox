@@ -30,7 +30,9 @@ type Client interface {
 	ConfigureVM(ctx context.Context, vm *proxmox.VirtualMachine, options ...VirtualMachineOption) (*proxmox.Task, error)
 
 	FindVMResource(ctx context.Context, vmID uint64) (*proxmox.ClusterResource, error)
-	FindVMTemplateByTags(ctx context.Context, templateTags []string, resolutionPolicy string) (string, int32, error)
+	// ITVANCE PATCH (#673): localNode prefers templates on the scheduler-selected
+	// target node; "" preserves the original cluster-wide-unique behaviour.
+	FindVMTemplateByTags(ctx context.Context, templateTags []string, resolutionPolicy string, localNode string) (string, int32, error)
 
 	CheckID(ctx context.Context, vmID int64) (bool, error)
 

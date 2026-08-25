@@ -145,8 +145,16 @@ func (c *APIClient) FindVMResource(ctx context.Context, vmID uint64) (*proxmox.C
 	return nil, fmt.Errorf("unable to find VM with ID %d on any of the nodes", vmID)
 }
 
-// FindVMTemplateByTags tries to find a VMID by its tags across the whole cluster.
-func (c *APIClient) FindVMTemplateByTags(ctx context.Context, templateTags []string, matchPolicy string) (string, int32, error) {
+// FindVMTemplateByTags tries to find a VMID by its tags.
+//
+// ITVANCE PATCH (issue ionos-cloud/cluster-api-provider-proxmox#673):
+// when localNode is non-empty (the scheduler-selected clone target), templates
+// on that node are preferred. This enables node-local clones on clusters
+// WITHOUT shared storage, where the same template is replicated (identically
+// tagged) on every node. When no local match exists the search falls back to
+// the original cluster-wide behaviour, which requires exactly one match.
+// Remove this patch and return to upstream once #673 is fixed there.
+func (c *APIClient) FindVMTemplateByTags(ctx context.Context, templateTags []string, matchPolicy string, localNode string) (string, int32, error) {
 	logger := log.FromContext(ctx)
 
 	cluster, err := c.Cluster(ctx)
@@ -166,11 +174,34 @@ func (c *APIClient) FindVMTemplateByTags(ctx context.Context, templateTags []str
 	slices.Sort(templateTags)
 	templateTags = slices.Compact(templateTags)
 
+	// Node-local pass first (see patch note above), then cluster-wide.
+	if localNode != "" {
+		if tmpl, matches := matchVMTemplateByTags(logger, vmResources, templateTags, matchPolicy, localNode); matches == 1 {
+			return tmpl.Node, int32(tmpl.VMID), nil
+		}
+	}
+
+	vmTemplate, matches := matchVMTemplateByTags(logger, vmResources, templateTags, matchPolicy, "")
+	if matches != 1 {
+		return "", -1, fmt.Errorf("%w: found %d VM templates with tags %q", ErrTemplateNotFound, matches, strings.Join(templateTags, ";"))
+	}
+
+	return vmTemplate.Node, int32(vmTemplate.VMID), nil
+}
+
+// matchVMTemplateByTags runs the tag-match loop over vmResources, optionally
+// restricted to a single node (localNode != ""). Returns the last matching
+// template and the number of matches; the match is only usable when the count
+// is exactly 1.
+func matchVMTemplateByTags(logger logr.Logger, vmResources []*proxmox.ClusterResource, templateTags []string, matchPolicy string, localNode string) (*proxmox.ClusterResource, int) {
 	var vmTemplate *proxmox.ClusterResource
 	matches, bestDistance := 0, int(^uint(0)>>1)
 NEXT_VM:
 	for _, vm := range vmResources {
 		if vm.Template == 0 || len(vm.Tags) == 0 {
+			continue NEXT_VM
+		}
+		if localNode != "" && vm.Node != localNode {
 			continue NEXT_VM
 		}
 
@@ -205,11 +236,7 @@ NEXT_VM:
 		vmTemplate = vm
 	}
 
-	if matches != 1 {
-		return "", -1, fmt.Errorf("%w: found %d VM templates with tags %q", ErrTemplateNotFound, matches, strings.Join(templateTags, ";"))
-	}
-
-	return vmTemplate.Node, int32(vmTemplate.VMID), nil
+	return vmTemplate, matches
 }
 
 // DeleteVM deletes a VM based on the nodeName and vmID.

@@ -29,11 +29,11 @@ import (
 
 func TestFindVMTemplateByTags_Return(t *testing.T) {
 	m := NewMockClient(t)
-	m.EXPECT().FindVMTemplateByTags(mock.Anything, []string{"tag"}, "subset").
-		Run(func(_ context.Context, _ []string, _ string) {}).
+	m.EXPECT().FindVMTemplateByTags(mock.Anything, []string{"tag"}, "subset", "").
+		Run(func(_ context.Context, _ []string, _ string, _ string) {}).
 		Return("tmpl", int32(42), nil)
 
-	id, node, err := m.FindVMTemplateByTags(context.Background(), []string{"tag"}, "subset")
+	id, node, err := m.FindVMTemplateByTags(context.Background(), []string{"tag"}, "subset", "")
 	require.NoError(t, err)
 	require.Equal(t, "tmpl", id)
 	require.Equal(t, int32(42), node)
@@ -41,14 +41,15 @@ func TestFindVMTemplateByTags_Return(t *testing.T) {
 
 func TestFindVMTemplateByTags_RunAndReturn(t *testing.T) {
 	m := NewMockClient(t)
-	m.EXPECT().FindVMTemplateByTags(mock.Anything, []string{"a", "b"}, "exact").
-		RunAndReturn(func(_ context.Context, tags []string, policy string) (string, int32, error) {
+	m.EXPECT().FindVMTemplateByTags(mock.Anything, []string{"a", "b"}, "exact", "node9").
+		RunAndReturn(func(_ context.Context, tags []string, policy string, localNode string) (string, int32, error) {
 			require.Equal(t, []string{"a", "b"}, tags)
 			require.Equal(t, "exact", policy)
+			require.Equal(t, "node9", localNode)
 			return "tmpl2", int32(7), nil
 		})
 
-	id, node, err := m.FindVMTemplateByTags(context.Background(), []string{"a", "b"}, "exact")
+	id, node, err := m.FindVMTemplateByTags(context.Background(), []string{"a", "b"}, "exact", "node9")
 	require.NoError(t, err)
 	require.Equal(t, "tmpl2", id)
 	require.Equal(t, int32(7), node)

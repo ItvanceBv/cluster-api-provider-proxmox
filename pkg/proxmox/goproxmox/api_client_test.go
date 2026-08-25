@@ -387,12 +387,17 @@ func TestProxmoxAPIClient_FindVMTemplateByTags(t *testing.T) {
 		&proxmox.ClusterResource{VMID: 402, Name: "flatcar-k8s-v1.33.9", Node: "capmox03", Tags: "capmox;flatcar;staging;v1.33.9", Template: uint64(1)},
 		&proxmox.ClusterResource{VMID: 403, Name: "flatcar-k8s-v1.34.5", Node: "capmox03", Tags: "capic;flatcar;devel;v1.34.5", Template: uint64(1)},
 		&proxmox.ClusterResource{VMID: 404, Name: "flatcar-k8s-v1.35.2", Node: "capmox03", Tags: "capmox;flatcar;devel;v1.35.1", Template: uint64(1)},
+		// ITVANCE PATCH (#673): identically tagged per-node template copies,
+		// the local-storage replication pattern.
+		&proxmox.ClusterResource{VMID: 501, Name: "talos-local-a", Node: "capmox01", Tags: "talos;local", Template: uint64(1)},
+		&proxmox.ClusterResource{VMID: 502, Name: "talos-local-b", Node: "capmox02", Tags: "talos;local", Template: uint64(1)},
 	}
 	tests := []struct {
 		name           string
 		http           []int
 		vmTags         []string
 		matchPolicy    infrav1.TemplateMatchPolicy
+		localNode      string
 		fails          bool
 		err            string
 		vmTemplateNode string
@@ -426,7 +431,7 @@ func TestProxmoxAPIClient_FindVMTemplateByTags(t *testing.T) {
 			vmTags:         nil,
 			matchPolicy:    infrav1.TemplateMatchPolicySubset,
 			fails:          true,
-			err:            "VM template not found: found 9 VM templates with tags \"\"",
+			err:            "VM template not found: found 11 VM templates with tags \"\"",
 			vmTemplateNode: "capmox01",
 			vmTemplateID:   201,
 		},
@@ -511,6 +516,50 @@ func TestProxmoxAPIClient_FindVMTemplateByTags(t *testing.T) {
 			vmTemplateID:   19229,
 			vmTemplateNode: "we're a serious company, sir",
 		},
+		{
+			// ITVANCE PATCH (#673): per-node copies resolve to the local node.
+			name:           "locality-prefers-target-node",
+			http:           []int{200, 200},
+			vmTags:         []string{"talos", "local"},
+			matchPolicy:    infrav1.TemplateMatchPolicyExact,
+			localNode:      "capmox02",
+			fails:          false,
+			vmTemplateNode: "capmox02",
+			vmTemplateID:   502,
+		},
+		{
+			// ITVANCE PATCH (#673): without a target the old cluster-wide-unique
+			// behaviour applies unchanged.
+			name:        "locality-empty-keeps-cluster-wide-unique",
+			http:        []int{200, 200},
+			vmTags:      []string{"talos", "local"},
+			matchPolicy: infrav1.TemplateMatchPolicyExact,
+			fails:       true,
+			err:         "VM template not found: found 2 VM templates with tags \"local;talos\"",
+		},
+		{
+			// ITVANCE PATCH (#673): no local match falls back to the cluster-wide
+			// search (shared-storage setups keep working).
+			name:           "locality-falls-back-cluster-wide",
+			http:           []int{200, 200},
+			vmTags:         []string{"template", "capmox", "v1.28.3"},
+			matchPolicy:    infrav1.TemplateMatchPolicyExact,
+			localNode:      "capmox03",
+			fails:          false,
+			vmTemplateNode: "capmox01",
+			vmTemplateID:   201,
+		},
+		{
+			// ITVANCE PATCH (#673): ambiguity ON the target node is not resolved
+			// locally and the cluster-wide pass stays ambiguous too.
+			name:        "locality-ambiguous-on-node-still-errors",
+			http:        []int{200, 200},
+			vmTags:      []string{"template", "capmox", "v1.29.2"},
+			matchPolicy: infrav1.TemplateMatchPolicyExact,
+			localNode:   "capmox02",
+			fails:       true,
+			err:         "VM template not found: found 2 VM templates with tags \"capmox;template;v1.29.2\"",
+		},
 	}
 
 	for _, test := range tests {
@@ -522,7 +571,7 @@ func TestProxmoxAPIClient_FindVMTemplateByTags(t *testing.T) {
 			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/resources`,
 				newJSONResponder(test.http[1], proxmoxClusterResources))
 
-			vmTemplateNode, vmTemplateID, err := client.FindVMTemplateByTags(context.Background(), test.vmTags, string(test.matchPolicy))
+			vmTemplateNode, vmTemplateID, err := client.FindVMTemplateByTags(context.Background(), test.vmTags, string(test.matchPolicy), test.localNode)
 
 			if test.fails {
 				require.Error(t, err)
